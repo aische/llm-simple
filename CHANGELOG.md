@@ -5,6 +5,19 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Streaming: events reach the parser and the caller's callback as soon as
+  they arrive. Before, nothing was delivered until the first 1 KiB of the
+  body had arrived (req's response preview, which the library does not
+  use), so a small first event (such as the role chunk an OpenAI-compatible
+  reasoning model sends before it thinks) waited for the next ones. The
+  first-event timeout (`mcRequestTimeout`) then measured the time to the
+  first KiB, could fire on a stream that had already started, and the
+  retry resent the paid request.
+
 ## [0.4.3.0] - 2026-11-04
 
 ### Added
@@ -830,6 +843,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   DeepSeek), single-shot generation with fallbacks, agent tool loops, structured
   output, JSON model catalog loading, and workspace-scoped filesystem tools.
 
+[Unreleased]: https://github.com/aische/llm-simple/compare/v0.4.3.0...HEAD
 [0.4.3.0]: https://github.com/aische/llm-simple/compare/v0.4.2.0...v0.4.3.0
 [0.4.2.0]: https://github.com/aische/llm-simple/compare/v0.4.1.0...v0.4.2.0
 [0.4.1.0]: https://github.com/aische/llm-simple/compare/v0.4.0.1...v0.4.1.0

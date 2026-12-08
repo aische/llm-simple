@@ -35,7 +35,7 @@ import LLM.Core.Internal.Schema (hoistDefs, isNullableSchema, mapSubschemas, opt
 import LLM.Core.Types (LLMError (EmptyResponse, HttpError, ParseError), LLMResult, LLMTextResult)
 import Network.HTTP.Client qualified as HC
 import Network.HTTP.Client.TLS (tlsManagerSettings)
-import Network.HTTP.Req (HttpConfig, defaultHttpConfig, httpConfigAltManager, httpConfigCheckResponse, httpConfigRetryPolicy)
+import Network.HTTP.Req (HttpConfig, defaultHttpConfig, httpConfigAltManager, httpConfigBodyPreviewLength, httpConfigCheckResponse, httpConfigRetryPolicy)
 import Network.HTTP.Types.Status (statusCode)
 import System.IO.Unsafe (unsafePerformIO)
 
@@ -49,12 +49,18 @@ lenientConfig = mkLenientConfig sharedManager
 -- * req does not throw on non-2xx; we handle errors ourselves.
 -- * req never retries. A retry resends a paid POST, and retrying is the job
 --   of 'LLM.Core.Utils.withRetry'.
+-- * req reads no body preview. The preview only feeds
+--   @httpConfigCheckResponse@, which is off; with req's default of 1024
+--   bytes, a stream reached the parser only once 1 KiB had arrived, so a
+--   small first event waited for the next ones. req still reads the first
+--   body chunk before handing over the reader, but passes it on unchanged.
 mkLenientConfig :: HC.Manager -> HttpConfig
 mkLenientConfig mgr =
   defaultHttpConfig
     { httpConfigCheckResponse = \_ _ _ -> Nothing,
       httpConfigRetryPolicy = limitRetries 0,
-      httpConfigAltManager = Just mgr
+      httpConfigAltManager = Just mgr,
+      httpConfigBodyPreviewLength = 0
     }
 
 -- | Manager shared by all provider requests. A non-streaming call receives

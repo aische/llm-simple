@@ -1,6 +1,7 @@
 module LLM.HttpConfigSpec (spec) where
 
-import Control.Concurrent (forkIO, killThread, threadDelay)
+import Control.Concurrent (forkIO, killThread, newEmptyMVar, threadDelay, tryPutMVar)
+import Control.Concurrent.MVar (takeMVar)
 import Control.Exception (SomeException, bracket, finally, try)
 import Control.Monad (forever, void)
 import Data.Aeson (Value, object)
@@ -12,6 +13,7 @@ import System.Timeout (timeout)
 import LLM.Core.LLMProvider (genericGenerateText, genericStreamText)
 import LLM.Core.ProviderUtils (mkLenientConfig)
 import LLM.Core.Types (ChatRequest (..), LLMError (..), pattern UserTurn)
+import LLM.Core.Utils (withFirstEventTimeout)
 import LLM.Generate.GenerateUtils (llmHooks)
 import LLM.Generate.Logger (noHooks)
 import LLM.Providers.Ollama (ollamaProviderWith)
@@ -36,6 +38,32 @@ spec = describe "HTTP config" $ do
         Left (_ :: SomeException) -> pure ()
         Right _ -> fail "expected the request to time out"
       readIORef posts >>= (`shouldBe` 1)
+
+  describe "stream timing" $ do
+    -- req reads a body preview before handing over the reader; with its
+    -- default of 1024 bytes, a small first event waited for more data.
+    it "delivers a small first event while the server stays silent" $ do
+      -- One event under 1 KiB, then 5 s of silence with the connection open.
+      withScriptedServer [(0, textEvent), (5_000_000, finishEvent <> "data: [DONE]\n\n")] $ \p -> do
+        got <- newEmptyMVar
+        tid <-
+          forkIO . void $
+            genericStreamText (ollamaProviderWith (http "127.0.0.1") (port p)) (llmHooks noHooks) request (\_ -> void (tryPutMVar got ()))
+        r <- timeout 2_000_000 (takeMVar got) `finally` killThread tid
+        r `shouldBe` Just ()
+
+    it "does not hit the first-event timeout when a small event came in time" $
+      -- First event at once, the rest after 1.5 s; first-event timeout 500 ms.
+      withScriptedServer [(0, textEvent), (1_500_000, finishEvent <> "data: [DONE]\n\n")] $ \p -> do
+        r <-
+          within $
+            withFirstEventTimeout
+              (Just 500)
+              (genericStreamText (ollamaProviderWith (http "127.0.0.1") (port p)) (llmHooks noHooks) request)
+              (const (pure ()))
+        case r of
+          Right _ -> pure ()
+          Left err -> expectationFailure ("expected a parsed stream, got " <> take 200 (show err))
 
   describe "response body limits" $ do
     it "cuts an endless error body and returns HttpError" $
@@ -130,6 +158,17 @@ withFixedServer status body =
   withServer $ \conn ->
     void . try @SomeException $
       NB.sendAll conn ("HTTP/1.1 " <> status <> "\r\nContent-Length: " <> BC.pack (show (BS.length body)) <> "\r\n\r\n" <> body)
+
+-- | A TCP server on a free local port that answers every POST with a 200
+-- stream: after each delay (microseconds) it sends the next piece, and it
+-- closes the connection after the last one. The body has no length, so it
+-- ends when the connection closes.
+withScriptedServer :: [(Int, BS.ByteString)] -> (Int -> IO a) -> IO a
+withScriptedServer pieces =
+  withServer $ \conn ->
+    void . try @SomeException $ do
+      NB.sendAll conn "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+      mapM_ (\(delay, bytes) -> threadDelay delay >> NB.sendAll conn bytes) pieces
 
 -- | A TCP server on a free local port that runs the handler for each POST.
 withServer :: (N.Socket -> IO ()) -> (Int -> IO a) -> IO a

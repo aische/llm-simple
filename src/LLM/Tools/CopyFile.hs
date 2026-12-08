@@ -8,6 +8,7 @@ import Data.Text qualified as T
 import GHC.Generics (Generic)
 import LLM.Core.Types (TypedTool (..))
 import LLM.Tools.FsConfig (FsConfig, sandboxPath, sandboxSymlink, sandboxWritePath, withWorkspacePaths)
+import LLM.Tools.Internal.PathLock (withPathLock)
 import System.Directory (copyFile, doesDirectoryExist, doesFileExist, doesPathExist)
 
 data CopyFileToolArgs = CopyFileToolArgs
@@ -60,5 +61,9 @@ copyFileExecTyped cfg args = do
             (False, False) -> pure $ "Error: source is not a regular file: " <> src
             _ -> do
               dstResolved <- sandboxWritePath cfg (T.unpack dst)
-              copyFile srcResolved dstResolved
+              -- The same lock as the other tools that write a file, so a
+              -- concurrent edit of the destination is not lost. Only the
+              -- destination: the lock is not reentrant, and the source may
+              -- be the same file.
+              withPathLock dstResolved $ copyFile srcResolved dstResolved
               pure $ "Successfully copied " <> src <> " to " <> dst

@@ -1,6 +1,6 @@
 module LLM.FsToolsSpec (spec) where
 
-import Control.Concurrent (forkIO)
+import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (IOException, bracket_, evaluate, try)
 import Control.Monad (forM, forM_)
@@ -18,7 +18,9 @@ import LLM.Core.Types (ToolCall (..), ToolResult (..))
 import LLM.Generate.GenerateUtils (llmHooks)
 import LLM.Generate.Logger (noHooks)
 import LLM.Load.FsTools (fsTools)
-import LLM.Tools.FsConfig (SandboxViolation (..))
+import LLM.Tools.FsConfig (SandboxViolation (..), mkFsConfig, sandboxWritePath)
+import LLM.Tools.Internal.PathLock (withPathLock)
+import System.Timeout (timeout)
 import LLM.Tools.FsLimits (maxOutputBytes, maxSearchBytes, maxTreeEntries, maxVisitedEntries)
 import LLM.Tools.MultiReplaceInFile (MultiReplaceInFileToolArgs (..), Replacement)
 import System.Directory
@@ -179,6 +181,32 @@ spec = describe "FsTools" $ do
       runTool_ tm "move_file" (object ["source" .= ("copy.txt" :: Text), "destination" .= ("moved.txt" :: Text)])
       doesFileExist (sb </> "moved.txt") `shouldReturn` True
       doesFileExist (sb </> "copy.txt") `shouldReturn` False
+
+    it "copy_file waits for an edit of the destination in progress" $ withSandbox $ \sb -> do
+      -- Another tool holds the destination's lock (as replace_in_file does
+      -- between reading and writing); the copy must not overwrite the file
+      -- under it.
+      tm <- fsTools sb
+      BS.writeFile (sb </> "src.txt") "new"
+      BS.writeFile (sb </> "dst.txt") "old"
+      dstResolved <- mkFsConfig sb >>= \cfg -> sandboxWritePath cfg "dst.txt"
+      held <- newEmptyMVar
+      release <- newEmptyMVar
+      _ <- forkIO $ withPathLock dstResolved (putMVar held () >> takeMVar release)
+      takeMVar held
+      copied <- newEmptyMVar
+      _ <- forkIO $ runTool tm "copy_file" (object ["source" .= ("src.txt" :: Text), "destination" .= ("dst.txt" :: Text)]) >>= putMVar copied
+      threadDelay 200_000
+      BS.readFile (sb </> "dst.txt") `shouldReturn` "old"
+      putMVar release ()
+      takeMVar copied >>= (`shouldSatisfy` ("Successfully copied" `T.isPrefixOf`))
+      BS.readFile (sb </> "dst.txt") `shouldReturn` "new"
+
+    it "copy_file onto its own source does not wait on itself" $ withSandbox $ \sb -> do
+      tm <- fsTools sb
+      BS.writeFile (sb </> "a.txt") "A"
+      r <- timeout 5_000_000 (runTool tm "copy_file" (object ["source" .= ("a.txt" :: Text), "destination" .= ("a.txt" :: Text)]))
+      r `shouldSatisfy` maybe False (const True)
 
     it "move_file refuses to overwrite an existing file and changes neither" $ withSandbox $ \sb -> do
       tm <- fsTools sb

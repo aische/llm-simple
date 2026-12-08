@@ -64,6 +64,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now also includes `toolUsePromptTokenCount` (prompts of Google's
   built-in tools, which the library does not send, so it is normally
   absent). Input plus output is now Gemini's `totalTokenCount`.
+- `copy_file` takes the same per-file lock as `writefile`,
+  `replace_in_file` and `multi_replace_in_file` before it writes the
+  destination. Before, a copy onto a file that another agent in the same
+  process was editing could be overwritten by that edit, or overwrite it,
+  depending on timing.
 
 ## [0.4.3.0] - 2026-11-04
 

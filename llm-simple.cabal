@@ -83,11 +83,14 @@ library internal
     import: opts
     exposed-modules:
         LLM.Core.Internal.IdleTimeout
+        LLM.Tools.Internal.PathLock
         LLM.Tools.Internal.TextFile
     hs-source-dirs:     internal
     build-depends:
         base           >=4.18  && <4.22,
         bytestring     >=0.11  && <0.13,
+        containers     >=0.6.7 && <0.8,
+        stm            >=2.5   && <2.6,
         text           >=1.2   && <2.2
 
 library
@@ -161,7 +164,6 @@ library
         LLM.Core.SSE
         LLM.Generate.Internal.Generate
         LLM.Generate.Internal.GenerateUtils
-        LLM.Tools.Internal.PathLock
         LLM.Tools.Internal.TextEdit
         LLM.Tools.Internal.WalkBudget
     hs-source-dirs:     src

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `LLM.Generate.ModelConfig.streamIdleTimeoutMs` (10 minutes): how long a
+  streamed response may wait for data before the attempt fails.
+
 ### Fixed
 
 - Streaming: events reach the parser and the caller's callback as soon as
@@ -24,6 +29,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now fails with `HttpError` for its status (not retried, so the next
   fallback model is tried). This also applies to applications that use
   `LLM.Core.ProviderUtils.mkLenientConfig` for their own requests.
+- **Behaviour change:** a stream that stalls no longer blocks forever. A
+  stream that waits more than `streamIdleTimeoutMs` (10 minutes) for data,
+  at any point from sending the request to the end of the body, now fails
+  the attempt with `NetworkError "no data from the stream for 600 s"`,
+  which is retried (`StreamAttemptReset` first if chunks were emitted) and
+  then falls back. Before, a provider that stopped sending, or a
+  connection that went half-open (NAT timeout, laptop sleep), after the
+  first event blocked the call until the process died or the abort signal
+  fired. Time the stream callback takes between reads does not count. Not
+  configurable in 0.4; `mcRequestTimeout` still bounds the time to the
+  first event.
 
 ## [0.4.3.0] - 2026-11-04
 

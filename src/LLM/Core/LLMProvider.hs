@@ -16,6 +16,7 @@ import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8With)
 import Data.Text.Encoding.Error (lenientDecode)
 import LLM.Core.Internal.Body (ResponseTooLarge, responseTooLargeMessage)
+import LLM.Core.Internal.IdleTimeout (StreamIdleTimeout, defaultStreamIdleTimeoutMs, streamIdleTimeoutMessage, withStreamIdleTimeout)
 import LLM.Core.Types
   ( ChatRequest (reqTools),
     LLMError (HttpError, NetworkError, ParseError),
@@ -69,13 +70,20 @@ data LLMProvider = LLMProvider
 -- An exception thrown by the stream callback propagates unchanged, even an
 -- 'HttpException' (the caller's own HTTP call, say): it is not the
 -- provider's failure, so it is neither a 'NetworkError' nor retried.
+--
+-- A stream that waits longer than 'LLM.Generate.ModelConfig.streamIdleTimeoutMs'
+-- (10 minutes) for data, at any point from sending the request to the end
+-- of the body, fails with a 'NetworkError', which is retryable. Time spent
+-- in the callback does not count.
 genericStreamText :: LLMProvider -> LLMHooks -> ChatRequest -> (StreamEvent -> IO ()) -> IO LLMTextResult
 genericStreamText p hooks r callback = do
   let body = p.buildBody True r
   hooks.onLLMRequest p.providerName (withoutRoutingFields body)
   result <-
     unwrapCallbackFailure $
-      providerCall p hooks (p.openStream body (\readChunk -> p.parseStream body readChunk (wrapCallback callback)))
+      providerCall p hooks $
+        withStreamIdleTimeout defaultStreamIdleTimeoutMs $ \track ->
+          p.openStream body (\readChunk -> p.parseStream body (track readChunk) (wrapCallback callback))
   case result of
     Left e -> pure (Left e)
     Right r' -> do
@@ -138,9 +146,10 @@ unwrapCallbackFailure act = do
     Left (CallbackFailure e) -> throwIO e
     Right a -> pure a
 
--- | Run a provider's HTTP call. An 'HttpException' becomes a 'NetworkError'
--- and a response body over the size cap a 'ParseError'; both are reported
--- to 'LLM.Core.Types.onLLMResponseError'. Other exceptions propagate.
+-- | Run a provider's HTTP call. An 'HttpException' or a stream that went
+-- idle too long becomes a 'NetworkError', and a response body over the size
+-- cap a 'ParseError'; each is reported to
+-- 'LLM.Core.Types.onLLMResponseError'. Other exceptions propagate.
 providerCall :: LLMProvider -> LLMHooks -> IO a -> IO (Either LLMError a)
 providerCall p hooks act = do
   r <-
@@ -149,7 +158,10 @@ providerCall p hooks act = do
                     pure (Left (T.pack (show e), NetworkError (T.pack (show e)))),
                   Handler $ \(e :: ResponseTooLarge) ->
                     let msg = responseTooLargeMessage e
-                     in pure (Left (msg, ParseError msg))
+                     in pure (Left (msg, ParseError msg)),
+                  Handler $ \(e :: StreamIdleTimeout) ->
+                    let msg = T.pack (streamIdleTimeoutMessage e)
+                     in pure (Left (msg, NetworkError msg))
                 ]
   case r of
     Right a -> pure (Right a)

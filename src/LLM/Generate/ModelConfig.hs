@@ -5,6 +5,7 @@ module LLM.Generate.ModelConfig
     ModelWithFallbacks (..),
     mfwToModelConfigs,
     modelRetryPolicy,
+    streamIdleTimeoutMs,
   )
 where
 
@@ -12,6 +13,7 @@ import Control.Retry (RetryPolicyM, capDelay, fullJitterBackoff, limitRetries)
 import Data.Aeson (FromJSON (..), ToJSON (..), object, withObject, (.!=), (.:?), (.=))
 import Data.Text (Text)
 import GHC.Generics (Generic)
+import LLM.Core.Internal.IdleTimeout (defaultStreamIdleTimeoutMs)
 import LLM.Core.Types (LLMGateway, ThinkingMode)
 import LLM.Core.Usage (PricingInfo)
 
@@ -70,7 +72,8 @@ data ModelConfig = ModelConfig
     mcCapabilities :: ModelCapabilities,
     -- | Per-attempt timeout in milliseconds ('Nothing' = no timeout). Each
     -- retry gets the full timeout; a timeout is retryable. For streaming it
-    -- bounds only the time until the first stream event.
+    -- bounds only the time until the first stream event; after that,
+    -- 'streamIdleTimeoutMs' bounds each wait for data.
     mcRequestTimeout :: Maybe Int,
     -- | Delay in milliseconds before each API call attempt, retries
     -- included (rate limiting). Before a retry it is added to the backoff.
@@ -101,3 +104,18 @@ modelRetryPolicy :: ModelConfig -> RetryPolicyM IO
 modelRetryPolicy mc =
   capDelay 30_000_000 $
     limitRetries mc.mcRetryCount <> fullJitterBackoff (mc.mcJitterBackoff * 1000)
+
+-- | How long a streamed response may go without data before the attempt
+-- fails: 10 minutes, in milliseconds. It applies to every stream, from
+-- sending the request to the end of the body, and is not configurable in
+-- 0.4. Time the stream callback takes between two reads does not count.
+--
+-- On expiry the connection is closed and the attempt fails with a
+-- 'LLM.Core.Types.NetworkError', which is retried
+-- ('LLM.Generate.Types.StreamAttemptReset' first, if chunks were already
+-- emitted). The limit is long on purpose: a reasoning model can stay
+-- silent for minutes, and a retry after partial output pays for the
+-- prompt again. 'LLM.Generate.ModelConfig.mcRequestTimeout' is the
+-- shorter deadline for the first event.
+streamIdleTimeoutMs :: Int
+streamIdleTimeoutMs = defaultStreamIdleTimeoutMs

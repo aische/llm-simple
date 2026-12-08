@@ -2,7 +2,7 @@ module LLM.HttpConfigSpec (spec) where
 
 import Control.Concurrent (forkIO, killThread, newEmptyMVar, threadDelay, tryPutMVar)
 import Control.Concurrent.MVar (takeMVar)
-import Control.Exception (SomeException, bracket, finally, try)
+import Control.Exception (SomeException, bracket, finally, throwIO, try)
 import Control.Monad (forever, void)
 import Data.Aeson (Value, object)
 import Data.ByteString qualified as BS
@@ -10,9 +10,10 @@ import Data.ByteString.Char8 qualified as BC
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.Text qualified as T
 import System.Timeout (timeout)
-import LLM.Core.LLMProvider (genericGenerateText, genericStreamText)
+import LLM.Core.Internal.IdleTimeout (StreamIdleTimeout (..), withStreamIdleTimeout)
+import LLM.Core.LLMProvider (LLMProvider (..), genericGenerateText, genericStreamText)
 import LLM.Core.ProviderUtils (mkLenientConfig)
-import LLM.Core.Types (ChatRequest (..), LLMError (..), pattern UserTurn)
+import LLM.Core.Types (ChatRequest (..), LLMError (..), LLMTextResult, pattern UserTurn)
 import LLM.Core.Utils (withFirstEventTimeout)
 import LLM.Generate.GenerateUtils (llmHooks)
 import LLM.Generate.Logger (noHooks)
@@ -64,6 +65,40 @@ spec = describe "HTTP config" $ do
         case r of
           Right _ -> pure ()
           Left err -> expectationFailure ("expected a parsed stream, got " <> take 200 (show err))
+
+  describe "stream idle limit" $ do
+    -- The limit in the library is 10 minutes; these run the same watchdog
+    -- with 200 ms around a real provider stream.
+    it "fails a stream that goes silent after its first events" $
+      withScriptedServer [(0, textEvent <> textEvent), (60_000_000, finishEvent)] $ \p -> do
+        r <- within $ try $ idleStream 200 (ollamaProviderWith (http "127.0.0.1") (port p))
+        case r of
+          Left (StreamIdleTimeout 200) -> pure ()
+          other -> expectationFailure ("expected StreamIdleTimeout, got " <> take 200 (show other))
+
+    it "fails a stream whose body never starts" $
+      -- Headers, then silence: req reads the first body chunk itself, before
+      -- the parser's first read, so this wait must count too.
+      withScriptedServer [(60_000_000, textEvent)] $ \p -> do
+        r <- within $ try $ idleStream 200 (ollamaProviderWith (http "127.0.0.1") (port p))
+        case r of
+          Left (StreamIdleTimeout 200) -> pure ()
+          other -> expectationFailure ("expected StreamIdleTimeout, got " <> take 200 (show other))
+
+    it "lets a stream with short gaps finish" $
+      withScriptedServer [(0, textEvent), (120_000, textEvent), (120_000, textEvent), (120_000, finishEvent <> "data: [DONE]\n\n")] $ \p -> do
+        r <- within $ try @StreamIdleTimeout $ idleStream 200 (ollamaProviderWith (http "127.0.0.1") (port p))
+        case r of
+          Right (Right _) -> pure ()
+          other -> expectationFailure ("expected a parsed stream, got " <> take 200 (show other))
+
+    it "reports an idle stream as a retryable NetworkError" $ do
+      let base = ollamaProviderWith (http "127.0.0.1") (port 1)
+          p = base {openStream = \_ _ -> throwIO (StreamIdleTimeout 200)}
+      r <- genericStreamText p (llmHooks noHooks) request (const (pure ()))
+      case r of
+        Left (NetworkError msg) -> msg `shouldBe` "no data from the stream for 200 ms"
+        other -> expectationFailure ("expected NetworkError, got " <> take 200 (show other))
 
   describe "redirects" $ do
     -- Server A redirects to server B, a different origin. Following it
@@ -141,6 +176,14 @@ spec = describe "HTTP config" $ do
 textEvent, finishEvent :: BS.ByteString
 textEvent = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"x\"},\"finish_reason\":null}]}\n\n"
 finishEvent = "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
+
+-- | A provider stream for 'request' under the idle watchdog with the given
+-- limit, wired as 'genericStreamText' wires it.
+idleStream :: Int -> LLMProvider -> IO LLMTextResult
+idleStream ms p =
+  let body = p.buildBody True request
+   in withStreamIdleTimeout ms $ \track ->
+        p.openStream body (\readChunk -> p.parseStream body (track readChunk) (const (pure ())))
 
 -- | Fail instead of hanging when a body is read without a bound.
 within :: IO a -> IO a

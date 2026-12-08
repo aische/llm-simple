@@ -73,12 +73,14 @@ Models are defined in a JSON array. Each entry maps a logical config name to a p
 | `pricing`         | `pricePerMillionInput` / `pricePerMillionOutput` for usage cost tracking; optional `pricePerMillionCacheRead` / `pricePerMillionCacheWrite` (fall back to input rate) |
 | `maxTokens`       | Max tokens per request                                                   |
 | `temperature`     | Sampling temperature (optional)                                          |
-| `requestTimeout`  | Timeout in ms per attempt (optional); for streaming, time until the first event; timeouts are retried |
+| `requestTimeout`  | Timeout in ms per attempt (optional); for streaming, time until the first event (after that, a fixed 10-minute idle limit applies, see below); timeouts are retried |
 | `throttleDelay`   | Delay in ms before each request attempt, retries included; added to the retry backoff (optional) |
 | `retryCount`      | Number of retries on retryable errors (429, 500, 502, 503, 504, 529, network errors including streams that end early, timeouts) |
 | `jitterBackoff`   | Base backoff in ms between retries; full jitter, exponential, each delay capped at 30 s. `Retry-After` is not honoured, so raise this for providers that often rate-limit you |
 | `thinking`        | Extended thinking effort level (optional, provider-dependent)            |
 | `capabilities`    | Optional object: `thinking`, `vision`, `promptCaching` (default `false`) |
+
+A stream that waits more than 10 minutes for data at any point, from sending the request to the end of the body, fails the attempt with a network error, which is retried (`streamIdleTimeoutMs` in `LLM.Generate.ModelConfig`; not configurable in 0.4). Time your stream callback takes does not count. The limit is long because a reasoning model can stay silent for minutes, and a retry after partial output pays for the prompt again; use `rtAbortSignal` (or `grAbortSignal`) to stop sooner.
 
 A provider is only available if its API key is set and not empty or only whitespace (except Ollama, which is always available).
 

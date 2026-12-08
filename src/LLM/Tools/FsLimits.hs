@@ -162,6 +162,12 @@ writeUtf8File path t = atomicWriteWith path (`BS.hPut` encodeUtf8 t)
 --   content, and ACLs and extended attributes are not copied. The new file
 --   is owned by the user running the process.
 -- * On Windows, the rename fails while another process has @path@ open.
+-- * A process that is killed (or loses power) between creating the
+--   temporary file and renaming it leaves the temporary file behind, named
+--   like @.\<name\>12345-0.tmp@ next to @path@. It is not cleaned up
+--   later: a sweep could not tell these files from the user's own.
+--   (@copy_file@ uses 'System.Directory.copyFile', which does the same
+--   with @.copyFile12345-0.tmp@.)
 atomicWriteWith :: FilePath -> (Handle -> IO ()) -> IO ()
 atomicWriteWith path write =
   bracketOnError

@@ -296,7 +296,7 @@ The sandbox does **not** protect against *other processes* that write to the wor
 - Read tools enforce byte caps: whole-file and edit tools use a 1 MiB limit; `read_file_paginated` accepts source files up to 10 MiB and returns at most 100 KiB per page.
 - Search and listing tools bound their work: `find_files`, `grep` and `directory_tree` look at no more than 20,000 entries per call, `grep` reads no more than 64 MiB of files per call, and each says so when it stops; tool output is capped at 100 KiB.
 - `rtReadonly` omits mutating tools from the model schema and blocks them at execution time if they are invoked anyway.
-- `writefile` and the replace tools replace the file as a whole (a temporary file renamed over it), so a failed write leaves the old content. The file keeps its mode bits but gets a new inode, so hard links to it keep the old content. Concurrent edits of one file from the same process (these tools and `copy_file` onto it) are serialized; edits from other processes are not.
+- `writefile` and the replace tools replace the file as a whole (a temporary file renamed over it), so a failed write leaves the old content. The file keeps its mode bits but gets a new inode, so hard links to it keep the old content. Concurrent edits of one file from the same process (these tools and `copy_file` onto it) are serialized; edits from other processes are not. If the process is killed (or loses power) during a write, the temporary file stays behind in the file's directory, as `.<name>12345-0.tmp` (or `.copyFile12345-0.tmp` for `copy_file`); it is a hidden file (`grep` skips it, `find_files` does unless `includeHidden` is set) and is not cleaned up automatically.
 
 ## Module layout
 

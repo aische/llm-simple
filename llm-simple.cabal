@@ -155,6 +155,7 @@ library
 
     other-modules:
         LLM.Core.Internal.Body
+        LLM.Core.Internal.Retry
         LLM.Core.Internal.Schema
         LLM.Core.Internal.Transport
         LLM.Core.SSE

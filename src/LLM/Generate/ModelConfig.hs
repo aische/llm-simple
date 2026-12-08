@@ -71,9 +71,15 @@ data ModelConfig = ModelConfig
     -- | Declared capabilities (vision, thinking, prompt caching).
     mcCapabilities :: ModelCapabilities,
     -- | Per-attempt timeout in milliseconds ('Nothing' = no timeout). Each
-    -- retry gets the full timeout; a timeout is retryable. For streaming it
-    -- bounds only the time until the first stream event; after that,
-    -- 'streamIdleTimeoutMs' bounds each wait for data.
+    -- retry gets the full timeout.
+    --
+    -- * Non-streaming: bounds the whole call. A timeout is not retried on
+    --   this model; the next fallback model is tried. The answer arrives
+    --   only once it is fully generated, so set this from
+    --   'LLM.Generate.ModelConfig.mcMaxTokens' and the model's speed.
+    -- * Streaming: bounds only the time until the first stream event, and
+    --   a timeout is retried. After the first event,
+    --   'streamIdleTimeoutMs' bounds each wait for data.
     mcRequestTimeout :: Maybe Int,
     -- | Delay in milliseconds before each API call attempt, retries
     -- included (rate limiting). Before a retry it is added to the backoff.

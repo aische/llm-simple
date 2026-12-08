@@ -28,7 +28,7 @@ import Control.Exception
     uninterruptibleMask_,
   )
 import Control.Monad (guard, unless)
-import Control.Retry (RetryPolicyM, RetryStatus (rsIterNumber), retrying)
+import Control.Retry (RetryPolicyM)
 import Data.Aeson (Value, encode, object, (.=))
 import Data.Aeson qualified as AE
 import Data.Aeson.Types (Parser)
@@ -39,6 +39,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Unique (Unique, newUnique)
 import LLM.Core.Abort (AbortSignal, isAborted, waitAborted)
+import LLM.Core.Internal.Retry (withRetryWhen)
 import LLM.Core.Types
   ( ChatResponse (..),
     ContentPart (..),
@@ -70,7 +71,13 @@ hasToolCalls = not . null . getToolCalls
 getToolCalls :: ChatResponse -> [ToolCall]
 getToolCalls r = turnToolCalls r.respContent
 
--- | Whether an error is worth retrying
+-- | Whether an error is worth retrying.
+--
+-- 'TimeoutError' counts as retryable here, and 'withRetry' retries it.
+-- The library's non-streaming calls do not: there a timeout usually means
+-- a long answer that is still being generated, and possibly billed, so
+-- they move on to the next fallback model instead
+-- ('LLM.Generate.GenerateUtils.callWithRetryTimeout').
 isRetryable :: LLMError -> Bool
 isRetryable (HttpError status _) = status `elem` [429, 500, 502, 503, 504, 529]
 isRetryable (NetworkError _) = True
@@ -169,22 +176,10 @@ instance Exception FirstEventTimeout where
   fromException = asyncExceptionFromException
 
 -- | Retry an action using the retry package's policy (exponential backoff + jitter).
--- The policy controls max attempts, delays, and jitter.
+-- The policy controls max attempts, delays, and jitter. Retries the errors
+-- 'isRetryable' accepts.
 withRetry :: RetryPolicyM IO -> (Text -> IO ()) -> IO (LLMResult a) -> IO (LLMResult a)
-withRetry policy logRetryableError action =
-  retrying
-    policy
-    ( \status result -> case result of
-        Left err | isRetryable err -> do
-          logRetryableError $
-            "Retryable error (attempt "
-              <> T.pack (show (rsIterNumber status + 1))
-              <> "): "
-              <> T.pack (show err)
-          pure True
-        _ -> pure False
-    )
-    (const action)
+withRetry = withRetryWhen isRetryable
 
 -- | Build a synthetic JSON summary from a streamed ChatResponse,
 -- used by providers to fire 'LLM.Generate.Logger.onResponse' after streaming completes.

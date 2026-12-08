@@ -39,7 +39,8 @@ import LLM.Core.Types
     validateTurns,
   )
 import LLM.Core.Usage (Usage (..), estimateCost)
-import LLM.Core.Utils (interruptOnAbort, withRetry, withTimeout)
+import LLM.Core.Internal.Retry (withRetryWhen)
+import LLM.Core.Utils (interruptOnAbort, isRetryable, withTimeout)
 import LLM.Generate.Logger (Hooks (..), LogLevel (..), safeHooks, safeLLMHooks)
 import LLM.Generate.ModelConfig
   ( ModelCapabilities (..),
@@ -160,10 +161,20 @@ callWithRetry ::
   ModelConfig ->
   IO (Either LLMError a) ->
   IO (Either LLMError a)
-callWithRetry gr mc attempt =
+callWithRetry = callWithRetryWhen isRetryable
+
+-- | 'callWithRetry', retrying only the errors the predicate accepts.
+callWithRetryWhen ::
+  (LLMError -> Bool) ->
+  GenRequest ->
+  ModelConfig ->
+  IO (Either LLMError a) ->
+  IO (Either LLMError a)
+callWithRetryWhen retryable gr mc attempt =
   fmap (fromMaybe (Left Aborted)) $
     interruptOnAbort gr.grAbortSignal $
-      withRetry
+      withRetryWhen
+        retryable
         (modelRetryPolicy mc)
         (gr.grHooks.onLog Warn)
         (maybeThrottle mc.mcThrottleDelay (unlessAborted gr attempt))
@@ -180,15 +191,37 @@ unlessAborted gr act = do
 --
 -- The timeout applies to each attempt separately, not to the whole
 -- sequence of retries and backoff sleeps. A timed-out attempt yields
--- 'TimeoutError', which is retryable. For streaming, see
--- 'LLM.Core.Utils.withFirstEventTimeout' (used by 'LLM.Generate.Generate.streamTextLLM').
+-- 'TimeoutError' and is not retried; the fallback loop moves on to the
+-- next model. Other retryable errors ('LLM.Core.Utils.isRetryable') are
+-- retried as in 'callWithRetry'. For a non-streaming call, a timeout
+-- usually means the answer is long and still being generated: sending the
+-- same request again would most likely time out again, and each attempt
+-- may be billed. A timeout is logged at 'Warn'.
+--
+-- For streaming, see 'LLM.Core.Utils.withFirstEventTimeout' (used by
+-- 'LLM.Generate.Generate.streamTextLLM'); there a timeout means no event
+-- has arrived, and it is retried.
 callWithRetryTimeout ::
   GenRequest ->
   ModelConfig ->
   IO (Either LLMError a) ->
   IO (Either LLMError a)
 callWithRetryTimeout gr mc invoke =
-  callWithRetry gr mc (withTimeout mc.mcRequestTimeout invoke)
+  callWithRetryWhen retryableUnlessTimeout gr mc $ do
+    r <- withTimeout mc.mcRequestTimeout invoke
+    case r of
+      Left TimeoutError ->
+        gr.grHooks.onLog Warn $
+          "Timed out after "
+            <> maybe "?" (T.pack . show) mc.mcRequestTimeout
+            <> " ms on "
+            <> mc.mcModel
+            <> "; not retried, the provider may still be generating the answer"
+      _ -> pure ()
+    pure r
+  where
+    retryableUnlessTimeout TimeoutError = False
+    retryableUnlessTimeout err = isRetryable err
 
 withModelFallbacks ::
   GenRequest ->

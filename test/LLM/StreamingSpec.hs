@@ -32,7 +32,7 @@ import LLM.Core.Types
 import LLM.Core.Usage (PricingInfo (..), defaultPricingInfo, mkUsage)
 import LLM.Generate.Generate (generateTextLLM, generateTextWithFallbacks, streamTextLLM, streamTextWithFallbacks)
 import LLM.Generate.GenerateUtils (llmHooks)
-import LLM.Generate.Logger (noHooks)
+import LLM.Generate.Logger (Hooks (..), LogLevel (..), noHooks)
 import LLM.Generate.ModelConfig (ModelConfig (..), ModelWithFallbacks (..), defaultModelCapabilities, modelRetryPolicy)
 import LLM.Generate.Types
   ( GenRequest (..),
@@ -88,8 +88,11 @@ spec = describe "Streaming" $ do
       reverse chunks `shouldBe` [ReasoningDelta "think", RoundTextRoleCommitted AnswerRole]
 
   describe "request timeout" $ do
-    it "applies the timeout per attempt, so a retry can succeed" $ do
+    it "non-streaming: does not retry a timed-out attempt" $ do
+      -- A non-streaming answer arrives only once it is generated; sending
+      -- the request again would likely time out again and pay again.
       attempts <- newIORef (0 :: Int)
+      logs <- newIORef []
       let resp = ChatResponse "ok" [textPart "ok"] Nothing Nothing
           gw =
             (streamGateway [] resp)
@@ -98,8 +101,67 @@ spec = describe "Streaming" $ do
                   when (n == 0) $ threadDelay 1_000_000
                   pure (Right resp)
               }
-          mc = (testModelConfig gw) {mcRequestTimeout = Just 100, mcRetryCount = 1}
+          mc = (testModelConfig gw) {mcRequestTimeout = Just 100, mcRetryCount = 3}
+          gr = (testGenRequest []) {grHooks = noHooks {onLog = \lvl msg -> modifyIORef' logs ((lvl, msg) :)}}
+      r <- generateTextLLM gr mc
+      fmap (.respText) r `shouldBe` Left TimeoutError
+      readIORef attempts >>= (`shouldBe` 1)
+      warnings <- filter ((== Warn) . fst) <$> readIORef logs
+      map snd warnings `shouldBe` ["Timed out after 100 ms on test; not retried, the provider may still be generating the answer"]
+
+    it "non-streaming: a timeout falls back to the next model" $ do
+      slowCalls <- newIORef (0 :: Int)
+      fastCalls <- newIORef (0 :: Int)
+      let count ref = atomicModifyIORef' ref (\k -> (k + 1, ()))
+          slow =
+            (streamGateway [] (ChatResponse "slow" [textPart "slow"] Nothing Nothing))
+              { gwGenerateText = \_ _ -> do
+                  count slowCalls
+                  threadDelay 1_000_000
+                  pure (Right (ChatResponse "slow" [textPart "slow"] Nothing Nothing))
+              }
+          fast =
+            (streamGateway [] (ChatResponse "fast" [textPart "fast"] Nothing Nothing))
+              { gwGenerateText = \_ _ -> do
+                  count fastCalls
+                  pure (Right (ChatResponse "fast" [textPart "fast"] Nothing Nothing))
+              }
+          models =
+            ModelWithFallbacks
+              ((testModelConfig slow) {mcRequestTimeout = Just 100, mcRetryCount = 3})
+              [testModelConfig fast]
+      r <- generateTextWithFallbacks (testGenRequest []) models
+      fmap (.respText) r `shouldBe` Right "fast"
+      readIORef slowCalls >>= (`shouldBe` 1)
+      readIORef fastCalls >>= (`shouldBe` 1)
+
+    it "non-streaming: still retries other retryable errors" $ do
+      attempts <- newIORef (0 :: Int)
+      let resp = ChatResponse "ok" [textPart "ok"] Nothing Nothing
+          gw =
+            (streamGateway [] resp)
+              { gwGenerateText = \_ _ -> do
+                  n <- atomicModifyIORef' attempts (\k -> (k + 1, k))
+                  pure $ if n == 0 then Left (HttpError 503 "busy") else Right resp
+              }
+          mc = (testModelConfig gw) {mcRequestTimeout = Just 1_000, mcRetryCount = 1}
       r <- generateTextLLM (testGenRequest []) mc
+      fmap (.respText) r `shouldBe` Right "ok"
+      readIORef attempts >>= (`shouldBe` 2)
+
+    it "streaming: retries when no event arrived in time" $ do
+      attempts <- newIORef (0 :: Int)
+      let resp = ChatResponse "ok" [textPart "ok"] Nothing Nothing
+          gw =
+            (streamGateway [] resp)
+              { gwStreamText = \_ _ onEvent -> do
+                  n <- atomicModifyIORef' attempts (\k -> (k + 1, k))
+                  when (n == 0) $ threadDelay 1_000_000
+                  onEvent (StreamDelta "ok")
+                  pure (Right resp)
+              }
+          mc = (testModelConfig gw) {mcRequestTimeout = Just 100, mcRetryCount = 1}
+      r <- streamTextLLM (\_ -> pure ()) (testGenRequest []) mc
       fmap (.respText) r `shouldBe` Right "ok"
       readIORef attempts >>= (`shouldBe` 2)
 

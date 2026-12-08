@@ -40,6 +40,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fired. Time the stream callback takes between reads does not count. Not
   configurable in 0.4; `mcRequestTimeout` still bounds the time to the
   first event.
+- **Behaviour change:** a non-streaming call (`generateText*`,
+  `generateObject*`) that hits `mcRequestTimeout` is no longer retried on
+  the same model; the next fallback model is tried, and the timeout is
+  logged at `Warn`. A non-streaming answer arrives only once it is fully
+  generated, so a timeout usually means a long answer: the retry sent the
+  same paid request again, up to `mcRetryCount + 1` times, and it most
+  likely timed out the same way. Other retryable errors are still
+  retried, and a stream that times out before its first event still is.
+  `isRetryable TimeoutError` is still `True`, and `withRetry` still
+  retries it.
 
 ## [0.4.3.0] - 2026-11-04
 

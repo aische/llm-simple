@@ -7,7 +7,7 @@ import Control.Monad (forever, void)
 import Data.Aeson (Value, object)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
-import Data.IORef (atomicModifyIORef', newIORef, readIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.Text qualified as T
 import System.Timeout (timeout)
 import LLM.Core.LLMProvider (genericGenerateText, genericStreamText)
@@ -64,6 +64,27 @@ spec = describe "HTTP config" $ do
         case r of
           Right _ -> pure ()
           Left err -> expectationFailure ("expected a parsed stream, got " <> take 200 (show err))
+
+  describe "redirects" $ do
+    -- Server A redirects to server B, a different origin. Following it
+    -- would send B the request with all its headers, the API key included.
+    it "does not follow a redirect of a non-streaming call" $
+      withRedirectServers $ \pA postsA postsB -> do
+        r <- within $ genericGenerateText (ollamaProviderWith (http "127.0.0.1") (port pA)) (llmHooks noHooks) request
+        case r of
+          Left (HttpError 307 _) -> pure ()
+          other -> expectationFailure ("expected HttpError 307, got " <> take 200 (show other))
+        readIORef postsA >>= (`shouldBe` 1)
+        readIORef postsB >>= (`shouldBe` 0)
+
+    it "does not follow a redirect of a stream" $
+      withRedirectServers $ \pA postsA postsB -> do
+        r <- within $ genericStreamText (ollamaProviderWith (http "127.0.0.1") (port pA)) (llmHooks noHooks) request (const (pure ()))
+        case r of
+          Left (HttpError 307 _) -> pure ()
+          other -> expectationFailure ("expected HttpError 307, got " <> take 200 (show other))
+        readIORef postsA >>= (`shouldBe` 1)
+        readIORef postsB >>= (`shouldBe` 0)
 
   describe "response body limits" $ do
     it "cuts an endless error body and returns HttpError" $
@@ -169,6 +190,27 @@ withScriptedServer pieces =
     void . try @SomeException $ do
       NB.sendAll conn "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
       mapM_ (\(delay, bytes) -> threadDelay delay >> NB.sendAll conn bytes) pieces
+
+-- | Two servers on free local ports: A answers every POST with a 307 to B,
+-- and B with an empty 200. Passes A's port and the POST counts of A and B.
+withRedirectServers :: (Int -> IORef Int -> IORef Int -> IO a) -> IO a
+withRedirectServers action = do
+  postsA <- newIORef (0 :: Int)
+  postsB <- newIORef (0 :: Int)
+  let count ref = atomicModifyIORef' ref (\n -> (n + 1, ()))
+  withServer
+    ( \conn -> do
+        count postsB
+        void . try @SomeException $ NB.sendAll conn "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+    )
+    $ \pB ->
+      withServer
+        ( \conn -> do
+            count postsA
+            void . try @SomeException $
+              NB.sendAll conn ("HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:" <> BC.pack (show pB) <> "/api/chat\r\nContent-Length: 0\r\n\r\n")
+        )
+        (\pA -> action pA postsA postsB)
 
 -- | A TCP server on a free local port that runs the handler for each POST.
 withServer :: (N.Socket -> IO ()) -> (Int -> IO a) -> IO a

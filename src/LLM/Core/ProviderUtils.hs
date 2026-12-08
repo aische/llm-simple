@@ -35,7 +35,7 @@ import LLM.Core.Internal.Schema (hoistDefs, isNullableSchema, mapSubschemas, opt
 import LLM.Core.Types (LLMError (EmptyResponse, HttpError, ParseError), LLMResult, LLMTextResult)
 import Network.HTTP.Client qualified as HC
 import Network.HTTP.Client.TLS (tlsManagerSettings)
-import Network.HTTP.Req (HttpConfig, defaultHttpConfig, httpConfigAltManager, httpConfigBodyPreviewLength, httpConfigCheckResponse, httpConfigRetryPolicy)
+import Network.HTTP.Req (HttpConfig, defaultHttpConfig, httpConfigAltManager, httpConfigBodyPreviewLength, httpConfigCheckResponse, httpConfigRedirectCount, httpConfigRetryPolicy)
 import Network.HTTP.Types.Status (statusCode)
 import System.IO.Unsafe (unsafePerformIO)
 
@@ -54,13 +54,19 @@ lenientConfig = mkLenientConfig sharedManager
 --   bytes, a stream reached the parser only once 1 KiB had arrived, so a
 --   small first event waited for the next ones. req still reads the first
 --   body chunk before handing over the reader, but passes it on unchanged.
+-- * Redirects are not followed: a 3xx response is returned as it is and
+--   becomes an 'LLM.Core.Types.HttpError'. Following one would resend the
+--   request with all its headers, the API key included, to whatever host
+--   and scheme the @Location@ header names, past the https-only check that
+--   runs on the configured base URL when the catalog is loaded.
 mkLenientConfig :: HC.Manager -> HttpConfig
 mkLenientConfig mgr =
   defaultHttpConfig
     { httpConfigCheckResponse = \_ _ _ -> Nothing,
       httpConfigRetryPolicy = limitRetries 0,
       httpConfigAltManager = Just mgr,
-      httpConfigBodyPreviewLength = 0
+      httpConfigBodyPreviewLength = 0,
+      httpConfigRedirectCount = 0
     }
 
 -- | Manager shared by all provider requests. A non-streaming call receives

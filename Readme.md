@@ -152,6 +152,9 @@ library appends it.
 A provider that sends an API key must use an `https://` base URL, or `http://`
 to a loopback host (`localhost`, `127.0.0.0/8`, `::1`); any other `http://`
 base URL makes the provider unavailable, so the key is never sent unencrypted.
+Provider calls do not follow redirects, so the key is never sent to another
+host either: a base URL that answers with a redirect (3xx) fails with an
+`HttpError` for that status, which is not retried.
 Keyless providers (Ollama, or entries without `apiKeyEnv`) may use any
 `http://` host.
 `loadGateways` and `loadGatewaysWithDotenv` always use built-in provider defaults.

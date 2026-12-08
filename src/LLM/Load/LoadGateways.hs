@@ -139,7 +139,9 @@ describeProviderUnavailable = \case
 -- A provider that sends an API key must use @https://@, or @http://@ to a
 -- loopback host (@localhost@, @127.0.0.0/8@, @::1@); otherwise the key would
 -- cross the network unencrypted. Such a base URL is reported as
--- 'InvalidBaseUrl'.
+-- 'InvalidBaseUrl'. Provider calls do not follow redirects
+-- ('LLM.Core.ProviderUtils.mkLenientConfig'), so a request cannot be
+-- redirected past this check.
 resolveGateway :: ProviderCatalogItem -> IO (Either ProviderUnavailable LLMGateway)
 resolveGateway item = do
   apiKey <- case item.apiKeyEnv of

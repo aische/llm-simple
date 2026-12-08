@@ -17,6 +17,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first-event timeout (`mcRequestTimeout`) then measured the time to the
   first KiB, could fire on a stream that had already started, and the
   retry resent the paid request.
+- **Behaviour change:** provider calls no longer follow redirects. Before,
+  a 3xx from the base URL resent the request, with every header and so
+  the API key, to the host the `Location` header named: another host, or
+  plain `http://`, past the https-only check on the base URL. A redirect
+  now fails with `HttpError` for its status (not retried, so the next
+  fallback model is tried). This also applies to applications that use
+  `LLM.Core.ProviderUtils.mkLenientConfig` for their own requests.
 
 ## [0.4.3.0] - 2026-11-04
 

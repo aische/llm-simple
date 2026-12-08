@@ -2,13 +2,14 @@
 
 module LLM.GeminiSpec (spec) where
 
-import Data.Aeson (Value (Array, Object, String), decodeStrict', eitherDecodeFileStrict', object, (.=))
+import Data.Aeson (Value (Array, Number, Object, String), decodeStrict', eitherDecodeFileStrict', object, (.=))
 import Data.Aeson.Key qualified as K
 import Data.Aeson.KeyMap qualified as KM
 import Data.ByteString qualified as BS
 import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Maybe (isJust)
+import Data.Scientific (toBoundedInteger)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -462,6 +463,46 @@ spec = describe "Gemini" $ do
       hintedMsg `shouldBe` plainMsg
 
   describe "parseGeminiUsage" $ do
+    it "counts thinking tokens as output" $ do
+      -- First tool-call event of gemini-conversation-streamed.json.
+      let val =
+            object
+              [ "usageMetadata"
+                  .= object
+                    [ "promptTokenCount" .= (80 :: Int),
+                      "candidatesTokenCount" .= (15 :: Int),
+                      "thoughtsTokenCount" .= (59 :: Int),
+                      "totalTokenCount" .= (154 :: Int)
+                    ]
+              ]
+      parseGeminiUsage val `shouldBe` Just (mkUsage 80 74)
+
+    it "counts tool-use prompt tokens as input" $ do
+      let val =
+            object
+              [ "usageMetadata"
+                  .= object
+                    [ "promptTokenCount" .= (100 :: Int),
+                      "toolUsePromptTokenCount" .= (30 :: Int),
+                      "candidatesTokenCount" .= (10 :: Int),
+                      "totalTokenCount" .= (140 :: Int)
+                    ]
+              ]
+      parseGeminiUsage val `shouldBe` Just (mkUsage 130 10)
+
+    it "gives input + output = totalTokenCount for every recorded response" $ do
+      Right generated <- eitherDecodeFileStrict' "test/fixtures/gemini-conversation-generated.json"
+      Right streamed <- eitherDecodeFileStrict' "test/fixtures/gemini-conversation-streamed.json"
+      let bodies = recordedField "response" generated ++ concatMap sseDataValues (recordedStrings "sse" streamed)
+          withUsage = [b | b <- bodies, isJust (usageTotal b)]
+      length withUsage `shouldBe` 11
+      mapM_
+        ( \b -> case (parseGeminiUsage b, usageTotal b) of
+            (Just u, Just total) -> u.usageInputTokens + u.usageOutputTokens `shouldBe` total
+            other -> expectationFailure ("could not read usage: " <> show other)
+        )
+        withUsage
+
     it "extracts token counts" $ do
       Right val <- eitherDecodeFileStrict' "test/fixtures/gemini-text.json"
       parseGeminiUsage val `shouldBe` Just (mkUsage 20 8)
@@ -485,6 +526,35 @@ spec = describe "Gemini" $ do
               usageCacheCreationTokens = 0,
               usageTotalCost = 0
             }
+
+-- | The values of a field in each object of a recorded conversation (a
+-- JSON array of request/response records).
+recordedField :: Text -> Value -> [Value]
+recordedField name (Array arr) =
+  [v | Object o <- V.toList arr, Just v <- [KM.lookup (K.fromText name) o]]
+recordedField _ _ = []
+
+-- | Like 'recordedField', for string fields.
+recordedStrings :: Text -> Value -> [Text]
+recordedStrings name v = [t | String t <- recordedField name v]
+
+-- | The JSON values of the @data:@ lines of a recorded SSE body.
+sseDataValues :: Text -> [Value]
+sseDataValues body =
+  [ v
+  | line <- T.lines body,
+    Just payload <- [T.stripPrefix "data: " (T.strip line)],
+    Just v <- [decodeStrict' (TE.encodeUtf8 payload)]
+  ]
+
+-- | @usageMetadata.totalTokenCount@ of a Gemini response body.
+usageTotal :: Value -> Maybe Int
+usageTotal (Object o) = case KM.lookup "usageMetadata" o of
+  Just (Object u) -> case KM.lookup "totalTokenCount" u of
+    Just (Number n) -> toBoundedInteger n
+    _ -> Nothing
+  _ -> Nothing
+usageTotal _ = Nothing
 
 -- | The @thoughtSignature@ values of an encoded turn's parts, in order.
 thoughtSignatures :: Value -> [Text]

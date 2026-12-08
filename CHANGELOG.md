@@ -55,6 +55,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (was 3 s and 30 s, less than loading a model can take). A
   non-streaming answer of up to 4096 or 16000 tokens often took longer
   than the old values.
+- **Behaviour change:** Gemini usage counts thinking tokens as output.
+  `usageOutputTokens` was only `candidatesTokenCount` and left out
+  `thoughtsTokenCount`, which Google bills at the output rate, so output
+  tokens and `usageTotalCost` were too low for every Gemini thinking model
+  (in a recorded call, 15 output tokens instead of 74). Output now
+  includes them, as it already did for Claude, OpenAI and DeepSeek. Input
+  now also includes `toolUsePromptTokenCount` (prompts of Google's
+  built-in tools, which the library does not send, so it is normally
+  absent). Input plus output is now Gemini's `totalTokenCount`.
 
 ## [0.4.3.0] - 2026-11-04
 

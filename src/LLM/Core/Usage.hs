@@ -21,6 +21,11 @@ import GHC.Generics (Generic)
 -- cache reads or cache writes. Provider parsers normalize differing wire
 -- semantics so this total is never double-counted.
 --
+-- 'LLM.Core.Usage.usageOutputTokens' includes reasoning (thinking) tokens
+-- for every provider, since providers bill them at the output rate. Claude,
+-- OpenAI and DeepSeek already count them in their output figure; for
+-- Gemini, the parser adds @thoughtsTokenCount@.
+--
 -- Cost estimation treats
 -- @usageInputTokens - usageCacheReadTokens - usageCacheCreationTokens@ as
 -- ordinary (uncached) input.

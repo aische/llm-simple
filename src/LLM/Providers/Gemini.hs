@@ -580,16 +580,28 @@ parseGeminiUsage = parseMaybe $ withObject "GeminiResponse" $ \o -> do
   u <- o .: "usageMetadata"
   withObject "usageMetadata" parseGeminiUsageObject u
 
--- | Gemini @promptTokenCount@ already includes cached content tokens.
+-- | Gemini's @usageMetadata@ as 'Usage'.
+--
+-- * Output tokens are @candidatesTokenCount@ plus @thoughtsTokenCount@:
+--   Google bills thinking tokens at the output rate, and the other
+--   providers' output counts already include reasoning.
+-- * Input tokens are @promptTokenCount@ plus @toolUsePromptTokenCount@
+--   (prompts of Google's built-in tools, which this library does not send,
+--   so it is normally absent). @promptTokenCount@ already includes the
+--   cached content tokens (@cachedContentTokenCount@).
+--
+-- So input plus output is Gemini's @totalTokenCount@.
 parseGeminiUsageObject :: Object -> Parser Usage
 parseGeminiUsageObject uo = do
   prompt <- uo .: "promptTokenCount"
+  toolUsePrompt <- uo .:? "toolUsePromptTokenCount" .!= 0
   candidates <- uo .: "candidatesTokenCount"
+  thoughts <- uo .:? "thoughtsTokenCount" .!= 0
   cacheRead <- uo .:? "cachedContentTokenCount" .!= 0
   pure
     Usage
-      { usageInputTokens = prompt,
-        usageOutputTokens = candidates,
+      { usageInputTokens = prompt + toolUsePrompt,
+        usageOutputTokens = candidates + thoughts,
         usageCacheReadTokens = cacheRead,
         usageCacheCreationTokens = 0,
         usageTotalCost = 0

@@ -50,6 +50,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   retried, and a stream that times out before its first event still is.
   `isRetryable TimeoutError` is still `True`, and `withRetry` still
   retries it.
+- **Behaviour change:** the bundled `model-catalog.json` allows 120 s per
+  attempt for cloud models (was 10–30 s) and 300 s for the Ollama models
+  (was 3 s and 30 s, less than loading a model can take). A
+  non-streaming answer of up to 4096 or 16000 tokens often took longer
+  than the old values.
 
 ## [0.4.3.0] - 2026-11-04
 

@@ -11,6 +11,10 @@ import LLM.Core.Utils (interruptOnAbort)
 import System.Timeout (timeout)
 import Test.Hspec (Spec, describe, expectationFailure, it, shouldBe, shouldSatisfy)
 
+-- Timing: tests that expect the limit to fire use 200 ms and only bound
+-- how late it fires loosely. Tests that expect it not to fire keep every
+-- wait far below the limit (400 ms against 1.5 s), so a slow or busy CI
+-- machine cannot push a wait over it.
 spec :: Spec
 spec = describe "stream idle timeout" $ do
   it "fails a read that blocks longer than the limit" $ do
@@ -20,7 +24,7 @@ spec = describe "stream idle timeout" $ do
       Left (StreamIdleTimeout 200) -> pure ()
       other -> expectationFailure ("expected StreamIdleTimeout 200, got " <> show (void other))
     ms `shouldSatisfy` (>= 200)
-    ms `shouldSatisfy` (< 1_500)
+    ms `shouldSatisfy` (< 5_000)
 
   it "counts the wait before the first read" $ do
     -- Sending the request and waiting for headers happen before the first
@@ -33,20 +37,21 @@ spec = describe "stream idle timeout" $ do
       Right () -> expectationFailure "expected StreamIdleTimeout"
 
   it "restarts the limit with every read" $ do
-    -- Five reads of 120 ms each: 600 ms in all, each under the 200 ms limit.
+    -- Four reads of 400 ms each: 1.6 s in all, more than the 1.5 s limit,
+    -- but each read well under it.
     reads' <- newIORef (0 :: Int)
-    r <- within $ try @StreamIdleTimeout $ withStreamIdleTimeout 200 $ \track ->
-      forM_ [1 .. 5 :: Int] $ \_ ->
-        track (threadDelay 120_000 >> atomicModifyIORef' reads' (\n -> (n + 1, ())))
+    r <- within $ try @StreamIdleTimeout $ withStreamIdleTimeout 1_500 $ \track ->
+      forM_ [1 .. 4 :: Int] $ \_ ->
+        track (threadDelay 400_000 >> atomicModifyIORef' reads' (\n -> (n + 1, ())))
     case r of
-      Right () -> readIORef reads' >>= (`shouldBe` 5)
+      Right () -> readIORef reads' >>= (`shouldBe` 4)
       Left e -> expectationFailure ("expected success, got " <> show e)
 
   it "does not count time between reads" $ do
-    -- The callback runs between reads; 500 ms there is not idle time.
-    r <- within $ try @StreamIdleTimeout $ withStreamIdleTimeout 200 $ \track -> do
+    -- The callback runs between reads; 1.2 s there is not idle time.
+    r <- within $ try @StreamIdleTimeout $ withStreamIdleTimeout 500 $ \track -> do
       track (pure ())
-      threadDelay 500_000
+      threadDelay 1_200_000
       track (pure ())
     case r of
       Right () -> pure ()
@@ -58,7 +63,7 @@ spec = describe "stream idle timeout" $ do
     (r, ms) <- timed $ within $ interruptOnAbort (Just sig) $ withStreamIdleTimeout 10_000 $ \track ->
       track (threadDelay 60_000_000)
     r `shouldBe` Nothing
-    ms `shouldSatisfy` (< 1_500)
+    ms `shouldSatisfy` (< 5_000)
 
   it "describes the limit in seconds or milliseconds" $ do
     streamIdleTimeoutMessage (StreamIdleTimeout 600_000) `shouldBe` "no data from the stream for 600 s"

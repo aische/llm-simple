@@ -42,7 +42,7 @@ streamIdleTimeoutMessage (StreamIdleTimeout ms) =
   "no data from the stream for "
     <> if ms `mod` 1000 == 0 then show (ms `div` 1000) <> " s" else show ms <> " ms"
 
--- | Run a streaming call and throw 'StreamIdleTimeout' if it waits longer
+-- | Run a streaming call and throw t'StreamIdleTimeout' if it waits longer
 -- than @ms@ for data at any one point.
 --
 -- @run@ receives @track@ and must wrap every read of the body in it.
@@ -55,7 +55,7 @@ streamIdleTimeoutMessage (StreamIdleTimeout ms) =
 -- Same structure as 'LLM.Core.Utils.withFirstEventTimeout': a watchdog
 -- thread throws a unique asynchronous exception at the caller, which
 -- interrupts a blocked read and closes the connection; it is then rethrown
--- as the synchronous 'StreamIdleTimeout'.
+-- as the synchronous t'StreamIdleTimeout'.
 withStreamIdleTimeout :: Int -> ((IO r -> IO r) -> IO a) -> IO a
 withStreamIdleTimeout ms run = do
   start <- getMonotonicTimeNSec

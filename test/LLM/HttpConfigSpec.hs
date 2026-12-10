@@ -22,7 +22,7 @@ import Network.HTTP.Client qualified as HC
 import Network.HTTP.Req (POST (..), ReqBodyJson (..), http, ignoreResponse, port, req, runReq, (/:))
 import Network.Socket qualified as N
 import Network.Socket.ByteString qualified as NB
-import Test.Hspec (Spec, describe, expectationFailure, it, shouldBe, shouldSatisfy)
+import Test.Hspec (Spec, beforeAll_, describe, expectationFailure, it, shouldBe, shouldSatisfy)
 
 spec :: Spec
 spec = describe "HTTP config" $ do
@@ -40,9 +40,11 @@ spec = describe "HTTP config" $ do
         Right _ -> fail "expected the request to time out"
       readIORef posts >>= (`shouldBe` 1)
 
-  describe "stream timing" $ do
+  describe "stream timing" $ beforeAll_ warmUpManager $ do
     -- req reads a body preview before handing over the reader; with its
     -- default of 1024 bytes, a small first event waited for more data.
+    -- 'warmUpManager' first, so creating the shared TLS manager does not
+    -- count towards the timeouts here (see "stream idle limit").
     it "delivers a small first event while the server stays silent" $ do
       -- One event under 1 KiB, then 5 s of silence with the connection open.
       withScriptedServer [(0, textEvent), (5_000_000, finishEvent <> "data: [DONE]\n\n")] $ \p -> do
@@ -66,9 +68,12 @@ spec = describe "HTTP config" $ do
           Right _ -> pure ()
           Left err -> expectationFailure ("expected a parsed stream, got " <> take 200 (show err))
 
-  describe "stream idle limit" $ do
+  describe "stream idle limit" $ beforeAll_ warmUpManager $ do
     -- The limit in the library is 10 minutes; these run the same watchdog
-    -- with 200 ms around a real provider stream.
+    -- with short limits around a real provider stream. The first request
+    -- of a process creates the shared TLS manager, which loads the system
+    -- certificates (slow on macOS); 'warmUpManager' does that first, so
+    -- the time does not count towards a limit here.
     it "fails a stream that goes silent after its first events" $
       withScriptedServer [(0, textEvent <> textEvent), (60_000_000, finishEvent)] $ \p -> do
         r <- within $ try $ idleStream 200 (ollamaProviderWith (http "127.0.0.1") (port p))
@@ -86,8 +91,10 @@ spec = describe "HTTP config" $ do
           other -> expectationFailure ("expected StreamIdleTimeout, got " <> take 200 (show other))
 
     it "lets a stream with short gaps finish" $
-      withScriptedServer [(0, textEvent), (120_000, textEvent), (120_000, textEvent), (120_000, finishEvent <> "data: [DONE]\n\n")] $ \p -> do
-        r <- within $ try @StreamIdleTimeout $ idleStream 200 (ollamaProviderWith (http "127.0.0.1") (port p))
+      -- Gaps of 400 ms, 1.6 s in all: more than the 1.5 s limit, but each
+      -- gap well under it, even on a slow CI machine.
+      withScriptedServer [(0, textEvent), (400_000, textEvent), (400_000, textEvent), (400_000, textEvent), (400_000, finishEvent <> "data: [DONE]\n\n")] $ \p -> do
+        r <- within $ try @StreamIdleTimeout $ idleStream 1_500 (ollamaProviderWith (http "127.0.0.1") (port p))
         case r of
           Right (Right _) -> pure ()
           other -> expectationFailure ("expected a parsed stream, got " <> take 200 (show other))
@@ -176,6 +183,12 @@ spec = describe "HTTP config" $ do
 textEvent, finishEvent :: BS.ByteString
 textEvent = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"x\"},\"finish_reason\":null}]}\n\n"
 finishEvent = "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
+
+-- | Make one complete stream request, so the shared TLS manager exists.
+warmUpManager :: IO ()
+warmUpManager =
+  withFixedServer "200 OK" (textEvent <> finishEvent <> "data: [DONE]\n\n") $ \p ->
+    void $ within $ genericStreamText (ollamaProviderWith (http "127.0.0.1") (port p)) (llmHooks noHooks) request (const (pure ()))
 
 -- | A provider stream for 'request' under the idle watchdog with the given
 -- limit, wired as 'genericStreamText' wires it.
